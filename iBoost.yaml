@@ -132,6 +132,12 @@ sensor:
       accuracy_decimals: 0
       icon: "mdi:signal-cellular-outline"
 
+    # Seconds since the last valid packet was received from the sender or the
+    # iBoost. Boost requests can only be sent just after a packet arrives, so a
+    # large value means the radio link is down and the other readings are stale.
+    last_packet_age:
+      name: "iBoost Last Packet Age"
+
 # Ensure `text_sensor:` is at the correct level
 #text_sensor:
 #  - platform: cc1101

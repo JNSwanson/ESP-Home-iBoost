@@ -86,7 +86,16 @@ namespace esphome {
         // alongside the existing 29-byte BUDDY frame.
         uint8_t txBuf[64];
         uint8_t request;
+        // A boost request (start, or cancel when the time is 0) waits here until
+        // the next transmit slot. Transmits only happen 1-2 seconds after a
+        // packet has been received, so with no reception the request cannot be
+        // sent. It is dropped after BOOST_REQUEST_TIMEOUT_MS rather than held
+        // indefinitely and sent whenever reception next returns.
+        static const uint32_t BOOST_REQUEST_TIMEOUT_MS = 30000;
         bool boostRequest;
+        uint8_t boostRequestTime; // minutes requested; kept apart from boostTime
+        uint32_t boostRequestTimer;
+        bool packetSeen = false; // true once any valid packet has been received
         // When true, every received SENDER (0x01) packet is immediately echoed
         // back with all-zero ADC sample bytes so the iBoost main unit's most-
         // recent "current at meter" reading is zero and it stops diverting.
@@ -195,7 +204,8 @@ namespace esphome {
         }
 
         void iBoost::boost(uint8_t boost_time) {
-            boostTime = boost_time;
+            boostRequestTime = boost_time;
+            boostRequestTimer = millis();
             boostRequest = true;
         }
 
@@ -214,6 +224,12 @@ namespace esphome {
                 else
                     heating_warn -> publish_state("");
             }
+            if (last_packet_age != nullptr) {
+                if (packetSeen)
+                    last_packet_age -> publish_state((millis() - rxTimer) / 1000);
+                else
+                    last_packet_age -> publish_state(NAN);
+            }
         }
 
         void iBoost::loop() {
@@ -221,6 +237,12 @@ namespace esphome {
             // Turn on the LED for 200ms without blocking the loop.
             // The Buildin LED on NodeMCU is ON when LOW
             digitalWrite(LED_BUILTIN, millis() - ledTimer > 200);
+
+            if (boostRequest && (millis() - boostRequestTimer > BOOST_REQUEST_TIMEOUT_MS)) {
+                boostRequest = false;
+                ESP_LOGW(TAG, "Dropped boost request (%u min): no packet received for %u s, so it could not be sent",
+                         (unsigned) boostRequestTime, (unsigned) (BOOST_REQUEST_TIMEOUT_MS / 1000));
+            }
 
             if (addressValid) {
                 if ((millis() - pingTimer > 10000) || boostRequest) { // ping every 10sec
@@ -246,7 +268,7 @@ namespace esphome {
 
                         if (boostRequest) {
                             txBuf[4] = 0x18; // set boost time
-                            txBuf[18] = boostTime;
+                            txBuf[18] = boostRequestTime;
                             boostRequest = false;
                         }
                         radio.strobe(CC1101_SIDLE);
@@ -277,6 +299,7 @@ namespace esphome {
                 pkt_size = radio.getPacket(packet);
                 if (pkt_size > 0 && radio.crcok()) { // We have a valid packet with some data
                     rxTimer = millis();
+                    packetSeen = true;
                     rxLQI = radio.getLQI();
                     {
                         const char *pkt_type = (packet[2] == PACKET_BUDDY) ? "Buddy" :
